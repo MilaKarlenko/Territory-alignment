@@ -186,6 +186,13 @@ pharmacy_detail = load_csv("pharmacy_detail.csv")
 pharmacy_detail.rename(columns={"NAME":"Name","ORT":"Ort"}, inplace=True, errors="ignore")
 block_centroids = load_csv("block_centroids.csv")
 
+# Big blocks (PTR 100) mapping
+big_blocks_df = load_csv("big_blocks.csv")
+BLOCK_TO_BIG = dict(zip(big_blocks_df["Block_APO"], big_blocks_df["Big_Block"]))
+BIG_TO_BLOCKS = {}
+for _, r in big_blocks_df.iterrows():
+    BIG_TO_BLOCKS.setdefault(int(r["Big_Block"]), []).append(int(r["Block_APO"]))
+
 # Initialize scenario state early
 if "activated_observe_eans" not in st.session_state:
     st.session_state.activated_observe_eans = set()
@@ -280,11 +287,29 @@ with col_map:
     m = folium.Map(location=[46.8,8.2], zoom_start=8, tiles="CartoDB positron")
     gc = deepcopy(geojson_data)
     for f in gc["features"]:
-        bid = f["properties"]["Block_APO"]; f["properties"]["Territory"] = assignments.get(bid,"Unknown")
+        bid = f["properties"]["Block_APO"]
+        f["properties"]["Territory"] = assignments.get(bid,"Unknown")
+        f["properties"]["Big_Block"] = str(BLOCK_TO_BIG.get(bid, "—"))
     def sf(feature):
         t = feature["properties"].get("Territory","Unknown"); bid = feature["properties"]["Block_APO"]; sel = bid in selected_blocks
         return {"fillColor":get_color(t),"color":"#ff0000" if sel else "#333333","weight":3 if sel else 0.8,"fillOpacity":0.7 if not sel else 0.9}
-    folium.GeoJson(gc,style_function=sf,tooltip=folium.GeoJsonTooltip(fields=["Block_APO","Territory"],aliases=["Block:","Territory:"],style="font-size:14px;font-weight:bold;")).add_to(m)
+    folium.GeoJson(gc,style_function=sf,tooltip=folium.GeoJsonTooltip(fields=["Block_APO","Territory","Big_Block"],aliases=["Block:","Territory:","Big Block:"],style="font-size:14px;font-weight:bold;")).add_to(m)
+
+    # Big block boundaries (pink borders)
+    from shapely.geometry import shape as shp_shape, mapping as shp_mapping
+    from shapely.ops import unary_union
+    for bb_id, bb_members in BIG_TO_BLOCKS.items():
+        bb_geoms = []
+        for f in gc["features"]:
+            if f["properties"]["Block_APO"] in bb_members:
+                try:
+                    bb_geoms.append(shp_shape(f["geometry"]))
+                except Exception:
+                    pass
+        if bb_geoms:
+            merged = unary_union(bb_geoms)
+            bb_geo = {"type":"Feature","geometry":shp_mapping(merged),"properties":{"Big_Block":bb_id}}
+            folium.GeoJson(bb_geo, style_function=lambda x: {"fillOpacity":0,"color":"#d63384","weight":2.5,"dashArray":"6 3"}, tooltip=f"Big Block {bb_id}").add_to(m)
     from shapely.geometry import shape
     for f in gc["features"]:
         cen = shape(f["geometry"]).centroid; bid = f["properties"]["Block_APO"]; t = assignments.get(bid,"Unknown"); lc = get_color(t)
@@ -1056,6 +1081,284 @@ with ra_col2:
     else:
         st.info("No reassignment suggestions found with current filters. Try lowering the minimum distance saving.")
 
+# BIG BLOCK REASSIGNMENT
+st.divider()
+st.markdown('<h3 style="color:#042B0B;font-weight:800;">Big Block Reassignment</h3>', unsafe_allow_html=True)
+st.markdown('<span style="font-size:13px;color:#6D7F6E;">Move entire big blocks (PTR 100) between territories. All small blocks within a big block move together.</span>', unsafe_allow_html=True)
+
+bb_col1, bb_col2 = st.columns([1, 3])
+with bb_col1:
+    # Build big block summary: territory, visits, pharmacies, sales, distance
+    _bb_data = []
+    for bb_id in sorted(BIG_TO_BLOCKS.keys()):
+        members = BIG_TO_BLOCKS[bb_id]
+        # Get current territory of the big block (majority territory of its small blocks)
+        bb_terrs = [assignments.get(b, "") for b in members]
+        bb_terr = max(set(bb_terrs), key=bb_terrs.count) if bb_terrs else ""
+        bb_rep = TERRITORY_TO_REP.get(bb_terr, bb_terr)
+        # Is the big block split across territories?
+        bb_split = len(set(bb_terrs)) > 1
+        # Aggregate KPIs
+        bb_visits = sum(_ra_block_visits.get(b, 0) for b in members)
+        bb_pharma = sum(_ra_block_pharma.get(b, 0) for b in members)
+        bb_sales = sum(_ra_block_sales.get(b, 0) for b in members)
+        # Avg distance to current rep
+        bb_dists = [_ra_block_dists.get(b, {}).get(bb_rep, 0) for b in members if b in _ra_block_dists]
+        bb_avg_dist = round(sum(bb_dists) / len(bb_dists), 1) if bb_dists else 0
+        # Language
+        bb_lang = _ra_block_lang.get(members[0], "Unknown") if members else "Unknown"
+        _bb_data.append({
+            "Big Block": bb_id, "Blocks": len(members), "Territory": bb_terr,
+            "Rep": bb_rep, "Split": "⚠️" if bb_split else "", "Lang": bb_lang[:2],
+            "Ph.": int(bb_pharma), "Visits": int(bb_visits), "Sales": round(bb_sales),
+            "Avg km": bb_avg_dist,
+        })
+    _bb_df = pd.DataFrame(_bb_data)
+    # Filters
+    bb_terr_filter = st.selectbox("Filter territory:", options=["All"] + sorted_territories, key="bb_terr_filter")
+    bb_split_only = st.checkbox("Show only split big blocks", key="bb_split_only")
+    bb_filtered = _bb_df.copy()
+    if bb_terr_filter != "All":
+        bb_filtered = bb_filtered[bb_filtered["Territory"] == bb_terr_filter]
+    if bb_split_only:
+        bb_filtered = bb_filtered[bb_filtered["Split"] == "⚠️"]
+
+with bb_col2:
+    if len(bb_filtered) > 0:
+        st.markdown(f"**{len(bb_filtered)} big blocks** (of {len(_bb_data)} total)")
+        # Selectable table
+        if "selected_big_blocks" not in st.session_state:
+            st.session_state.selected_big_blocks = []
+        _bb_sel_set = set(st.session_state.selected_big_blocks)
+        _bb_sel_data = []
+        for _, r in bb_filtered.iterrows():
+            _bb_sel_data.append({"Select": int(r["Big Block"]) in _bb_sel_set, **{c: r[c] for c in bb_filtered.columns}})
+        _bb_sel_df = pd.DataFrame(_bb_sel_data)
+        bb_s1, bb_s2 = st.columns(2)
+        with bb_s1:
+            if st.button("Select all", key="bb_sel_all"):
+                st.session_state.selected_big_blocks = [int(r["Big Block"]) for _, r in bb_filtered.iterrows()]
+                st.rerun()
+        with bb_s2:
+            if st.button("Clear", key="bb_clear"):
+                st.session_state.selected_big_blocks = []
+                st.rerun()
+        bb_edited = st.data_editor(
+            _bb_sel_df,
+            column_config={
+                "Select": st.column_config.CheckboxColumn("✓", default=False, width="small"),
+                "Big Block": st.column_config.NumberColumn("Big Block", width="small"),
+                "Blocks": st.column_config.NumberColumn("#", width="small"),
+                "Territory": st.column_config.TextColumn("Territory", width="small"),
+                "Rep": st.column_config.TextColumn("Rep", width="small"),
+                "Split": st.column_config.TextColumn("!", width="small"),
+                "Lang": st.column_config.TextColumn("L", width="small"),
+                "Ph.": st.column_config.NumberColumn("Ph.", width="small"),
+                "Visits": st.column_config.NumberColumn("Vis", width="small"),
+                "Sales": st.column_config.NumberColumn("Sales", width="small"),
+                "Avg km": st.column_config.NumberColumn("km", width="small"),
+            },
+            disabled=[c for c in _bb_sel_df.columns if c != "Select"],
+            hide_index=True,
+            height=min(35 * len(_bb_sel_data) + 38, 350),
+            use_container_width=True,
+            key="bb_selector",
+        )
+        bb_ns = [int(b) for b in bb_edited[bb_edited["Select"] == True]["Big Block"].tolist()]
+        st.session_state.selected_big_blocks = bb_ns
+        st.markdown(f'<span style="font-size:12px;color:#6D7F6E;">{len(bb_ns)} big blocks selected ({sum(len(BIG_TO_BLOCKS.get(b,[])) for b in bb_ns)} small blocks)</span>', unsafe_allow_html=True)
+
+        bb_tgt = st.selectbox("Move big blocks to:", options=all_territories, key="bb_move_tgt")
+        if bb_ns:
+            # Preview
+            bb_pv = {}
+            for t in all_territories:
+                s = summary[summary["territory"] == t]
+                bb_pv[t] = {"Visits": int(s["Visits"].values[0]) if len(s) > 0 else 0, "Pharmacies": int(s["Pharmacies"].values[0]) if len(s) > 0 else 0}
+            for bb_id in bb_ns:
+                for b in BIG_TO_BLOCKS.get(bb_id, []):
+                    current_terr = assignments.get(b, "")
+                    bk_rows = block_rep_kpis[block_rep_kpis["Block_APO"] == b]
+                    bv = int(bk_rows["total_visits"].sum()) if len(bk_rows) > 0 else 0
+                    bp = int(bk_rows["pharmacies"].sum()) if len(bk_rows) > 0 else 0
+                    if current_terr in bb_pv and current_terr != bb_tgt:
+                        bb_pv[current_terr]["Visits"] -= bv; bb_pv[current_terr]["Pharmacies"] -= bp
+                    if bb_tgt in bb_pv and current_terr != bb_tgt:
+                        bb_pv[bb_tgt]["Visits"] += bv; bb_pv[bb_tgt]["Pharmacies"] += bp
+            pvh = '<div style="font-size:12px;background:#fce4ec;padding:8px;border-radius:4px;margin-top:8px;border-left:4px solid #d63384;"><strong>Preview after big block move:</strong><br>'
+            for t in sorted_territories:
+                if t in bb_pv:
+                    sb = summary[summary["territory"] == t]
+                    vb = int(sb["Visits"].values[0]) if len(sb) > 0 else 0; va = bb_pv[t]["Visits"]; dv = va - vb
+                    pb = int(sb["Pharmacies"].values[0]) if len(sb) > 0 else 0; pa = bb_pv[t]["Pharmacies"]; dp = pa - pb
+                    if dv != 0 or dp != 0:
+                        vc = "#27ae60" if dv > 0 else "#e74c3c"; pc = "#27ae60" if dp > 0 else "#e74c3c"
+                        pvh += f'{t}: {vb}→{va} visits (<span style="color:{vc}">{dv:+d}</span>) · {pb}→{pa} ph. (<span style="color:{pc}">{dp:+d}</span>)<br>'
+            pvh += '</div>'
+            st.markdown(pvh, unsafe_allow_html=True)
+            # Language warning
+            tgt_lang = TERRITORY_LANGUAGE.get(bb_tgt, "Unknown")
+            bb_lang_warnings = []
+            for bb_id in bb_ns:
+                for b in BIG_TO_BLOCKS.get(bb_id, []):
+                    block_lang = _ra_block_lang.get(b, "Unknown")
+                    if block_lang != tgt_lang and tgt_lang != "Unknown" and block_lang != "Unknown":
+                        bb_lang_warnings.append(f"Big Block {bb_id} / Block {b} ({block_lang}) → {bb_tgt} ({tgt_lang})")
+            if bb_lang_warnings:
+                whtml = '<div style="font-size:12px;background:#fff3cd;padding:8px;border-radius:4px;margin-top:4px;border-left:4px solid #ffc107;">⚠️ <strong>Language mismatch:</strong><br>'
+                for w in bb_lang_warnings[:5]: whtml += f'{w}<br>'
+                if len(bb_lang_warnings) > 5: whtml += f'... and {len(bb_lang_warnings) - 5} more'
+                whtml += '</div>'
+                st.markdown(whtml, unsafe_allow_html=True)
+
+        if st.button("Apply Big Block Move", type="primary", key="bb_apply") and bb_ns:
+            st.session_state.undo_stack.append(dict(st.session_state.assignments))
+            moved = 0
+            for bb_id in bb_ns:
+                for b in BIG_TO_BLOCKS.get(bb_id, []):
+                    st.session_state.assignments[b] = bb_tgt
+                    moved += 1
+            st.session_state.selected_big_blocks = []
+            st.success(f"Moved {len(bb_ns)} big blocks ({moved} small blocks) to {bb_tgt}")
+            st.rerun()
+    else:
+        st.info("No big blocks match the current filters.")
+
+# Big Block Reassignment Suggestions
+st.markdown("---")
+st.markdown('<p style="color:#042B0B;font-weight:700;font-size:15px;">Big Block Reassignment Suggestions</p>', unsafe_allow_html=True)
+st.markdown('<span style="font-size:12px;color:#6D7F6E;">Same logic as block-level suggestions, but applied to entire big blocks. All small blocks within a big block move together.</span>', unsafe_allow_html=True)
+
+_bb_suggestions = []
+for bb_id, members in BIG_TO_BLOCKS.items():
+    # Determine current territory (majority)
+    bb_terrs = [assignments.get(b, "") for b in members]
+    cur_terr = max(set(bb_terrs), key=bb_terrs.count) if bb_terrs else ""
+    cur_rep = TERRITORY_TO_REP.get(cur_terr, None)
+    if not cur_rep:
+        continue
+    bb_lang = _ra_block_lang.get(members[0], "Unknown") if members else "Unknown"
+    # Aggregate: visits, sales, pharmacies
+    bb_visits = sum(_ra_block_visits.get(b, 0) for b in members)
+    bb_sales = sum(_ra_block_sales.get(b, 0) for b in members)
+    bb_pharma = sum(_ra_block_pharma.get(b, 0) for b in members)
+    # Avg distance to current rep
+    cur_dists = [_ra_block_dists.get(b, {}).get(cur_rep, 0) for b in members if b in _ra_block_dists]
+    cur_avg_dist = sum(cur_dists) / len(cur_dists) if cur_dists else 999
+    # Check other reps in same language group
+    for other_rep in REP_HOME:
+        if other_rep == cur_rep:
+            continue
+        if REP_LANGUAGE.get(other_rep, "") != bb_lang:
+            continue
+        new_dists = [_ra_block_dists.get(b, {}).get(other_rep, 0) for b in members if b in _ra_block_dists]
+        new_avg_dist = sum(new_dists) / len(new_dists) if new_dists else 999
+        dist_saving = cur_avg_dist - new_avg_dist
+        if dist_saving < 10:
+            continue
+        other_terr = REP_TO_TERRITORY.get(other_rep, "")
+        cur_rep_cap = REP_CAPACITY.get(cur_rep, {"capacity": 1435})["capacity"]
+        other_rep_cap = REP_CAPACITY.get(other_rep, {"capacity": 1435})["capacity"]
+        cur_rep_new_v = _ra_rep_visits.get(cur_rep, 0) - bb_visits
+        other_rep_new_v = _ra_rep_visits.get(other_rep, 0) + bb_visits
+        cur_rep_new_pct = round(cur_rep_new_v / cur_rep_cap * 100, 1) if cur_rep_cap > 0 else 0
+        other_rep_new_pct = round(other_rep_new_v / other_rep_cap * 100, 1) if other_rep_cap > 0 else 0
+        if other_rep_new_pct > 115 or cur_rep_new_pct < 65:
+            continue
+        cur_pct_before = round(_ra_rep_visits.get(cur_rep, 0) / cur_rep_cap * 100, 1) if cur_rep_cap > 0 else 0
+        other_pct_before = round(_ra_rep_visits.get(other_rep, 0) / other_rep_cap * 100, 1) if other_rep_cap > 0 else 0
+        imb_before = abs(cur_pct_before - 100) + abs(other_pct_before - 100)
+        imb_after = abs(cur_rep_new_pct - 100) + abs(other_rep_new_pct - 100)
+        balance_gain = imb_before - imb_after
+        score = dist_saving * 2 + balance_gain
+        _bb_suggestions.append({
+            "big_block": bb_id, "n_blocks": len(members), "from_rep": cur_rep, "to_rep": other_rep,
+            "from_terr": cur_terr, "to_terr": other_terr,
+            "cur_dist": round(cur_avg_dist, 1), "new_dist": round(new_avg_dist, 1), "dist_saving": round(dist_saving, 1),
+            "from_pct_before": cur_pct_before, "from_pct_after": cur_rep_new_pct,
+            "to_pct_before": other_pct_before, "to_pct_after": other_rep_new_pct,
+            "balance_gain": round(balance_gain, 1), "score": round(score, 1),
+            "visits": int(bb_visits), "sales": round(bb_sales), "pharmacies": int(bb_pharma),
+            "language": bb_lang,
+        })
+
+_bb_suggestions.sort(key=lambda x: -x["score"])
+_bb_seen = set()
+_bb_unique = []
+for s in _bb_suggestions:
+    if s["big_block"] not in _bb_seen:
+        _bb_unique.append(s)
+        _bb_seen.add(s["big_block"])
+
+bbs_col1, bbs_col2 = st.columns([1, 3])
+with bbs_col1:
+    bbs_min_saving = st.number_input("Min. avg distance saving (km):", min_value=5, max_value=100, value=10, step=5, key="bbs_min_km")
+    bbs_lang_filter = st.selectbox("Language group:", options=["All", "German", "French", "Italian"], key="bbs_lang")
+    bbs_show_count = st.number_input("Show top N:", min_value=5, max_value=50, value=20, step=5, key="bbs_top_n")
+
+with bbs_col2:
+    _bbs_filtered = [s for s in _bb_unique if s["dist_saving"] >= bbs_min_saving]
+    if bbs_lang_filter != "All":
+        _bbs_filtered = [s for s in _bbs_filtered if s["language"] == bbs_lang_filter]
+    _bbs_display = _bbs_filtered[:int(bbs_show_count)]
+
+    if _bbs_display:
+        st.markdown(f"**{len(_bbs_filtered)} big block suggestions found** (showing top {len(_bbs_display)} by score)")
+        bh = f'<table style="width:100%;border-collapse:collapse;font-size:13px;"><tr style="background:{HDR_BG};color:white;">'
+        for col in ["#", "Big Bl.", "Bl.", "Lang", "From → To", "Avg km Now", "Avg km New", "Saving", "Ph.", "Visits", "Sales", "From Cap%", "To Cap%", "Score"]:
+            bh += f'<th style="padding:5px;text-align:center;">{col}</th>'
+        bh += '</tr>'
+        for i, s in enumerate(_bbs_display):
+            from_arrow = f'{s["from_pct_before"]}→{s["from_pct_after"]}%'
+            to_arrow = f'{s["to_pct_before"]}→{s["to_pct_after"]}%'
+            from_color = "#27ae60" if abs(s["from_pct_after"] - 100) < abs(s["from_pct_before"] - 100) else "#e74c3c"
+            to_color = "#27ae60" if abs(s["to_pct_after"] - 100) < abs(s["to_pct_before"] - 100) else "#e74c3c"
+            bg = "background:#f8f4ee;" if i % 2 == 0 else ""
+            bh += f'<tr style="border-bottom:1px solid #eee;{bg}">'
+            bh += f'<td style="padding:4px;text-align:center;">{i + 1}</td>'
+            bh += f'<td style="padding:4px;text-align:center;font-weight:bold;">{s["big_block"]}</td>'
+            bh += f'<td style="padding:4px;text-align:center;">{s["n_blocks"]}</td>'
+            bh += f'<td style="padding:4px;text-align:center;font-size:11px;">{s["language"][:2]}</td>'
+            bh += f'<td style="padding:4px;text-align:center;font-size:12px;">{s["from_rep"]}→{s["to_rep"]}</td>'
+            bh += f'<td style="padding:4px;text-align:center;">{s["cur_dist"]} km</td>'
+            bh += f'<td style="padding:4px;text-align:center;">{s["new_dist"]} km</td>'
+            bh += f'<td style="padding:4px;text-align:center;color:#27ae60;font-weight:bold;">−{s["dist_saving"]} km</td>'
+            bh += f'<td style="padding:4px;text-align:center;">{s["pharmacies"]}</td>'
+            bh += f'<td style="padding:4px;text-align:center;">{s["visits"]}</td>'
+            bh += f'<td style="padding:4px;text-align:center;">{s["sales"]:,.0f}</td>'
+            bh += f'<td style="padding:4px;text-align:center;"><span style="color:{from_color}">{from_arrow}</span></td>'
+            bh += f'<td style="padding:4px;text-align:center;"><span style="color:{to_color}">{to_arrow}</span></td>'
+            bh += f'<td style="padding:4px;text-align:center;font-weight:bold;">{s["score"]}</td>'
+            bh += '</tr>'
+        bh += '</table>'
+        st.markdown(bh, unsafe_allow_html=True)
+
+        st.markdown("---")
+        bbs_apply_n = st.number_input("Apply top N big block suggestions:", min_value=1, max_value=len(_bbs_filtered), value=min(3, len(_bbs_filtered)), step=1, key="bbs_apply_n")
+        if st.button("Apply Big Block Reassignments", type="primary", key="bbs_apply"):
+            st.session_state.undo_stack.append(dict(st.session_state.assignments))
+            applied = 0
+            _running_v = dict(_ra_rep_visits)
+            for s in _bbs_filtered[:int(bbs_apply_n)]:
+                bb_id = s["big_block"]
+                from_rep = s["from_rep"]; to_rep = s["to_rep"]; to_terr = s["to_terr"]
+                bv = s["visits"]
+                to_cap = REP_CAPACITY.get(to_rep, {"capacity": 1435})["capacity"]
+                from_cap = REP_CAPACITY.get(from_rep, {"capacity": 1435})["capacity"]
+                if (_running_v.get(to_rep, 0) + bv) / to_cap <= 1.15 and (_running_v.get(from_rep, 0) - bv) / from_cap >= 0.65:
+                    for b in BIG_TO_BLOCKS.get(bb_id, []):
+                        st.session_state.assignments[b] = to_terr
+                    _running_v[from_rep] = _running_v.get(from_rep, 0) - bv
+                    _running_v[to_rep] = _running_v.get(to_rep, 0) + bv
+                    applied += 1
+            if applied > 0:
+                st.success(f"Applied {applied} big block reassignments.")
+                st.rerun()
+            else:
+                st.warning("No reassignments could be applied (capacity constraints).")
+    else:
+        st.info("No big block reassignment suggestions found with current filters.")
+
 # BLOCK DETAILS
 st.divider()
 st.markdown('<h3 style="color:#042B0B;font-weight:800;">Block Details</h3>', unsafe_allow_html=True)
@@ -1070,6 +1373,7 @@ def cd2(row):
     if h and pd.notna(row.get("lat")): return round(haversine_km(h["lat"],h["lng"],row["lat"],row["lng"]),1)
     return None
 bm["distance_km"]=bm.apply(cd2,axis=1)
+bm["big_block"]=bm["Block_APO"].map(BLOCK_TO_BIG)
 bf1,bf2=st.columns([1,3])
 with bf1: btf=st.selectbox("Filter by territory:",options=["All"]+sorted_territories,key="btf")
 with bf2:
@@ -1078,7 +1382,8 @@ with bf2:
 db=fb.nlargest(10,"total_sales") if sb2=="Top 10 by Sales" else bm[bm["Block_APO"]==sb2]
 for _,br in db.iterrows():
     ds=f" · 📍 {br['distance_km']} km" if pd.notna(br.get("distance_km")) else ""
-    with st.expander(f"Block {br['Block_APO']} — {br['rep']} ({br['territory']}) — {int(br['pharmacies'])} ph. — {br['total_sales']:,.0f} sales{ds}"):
+    bb_label = f" · BB {int(br['big_block'])}" if pd.notna(br.get("big_block")) else ""
+    with st.expander(f"Block {br['Block_APO']}{bb_label} — {br['rep']} ({br['territory']}) — {int(br['pharmacies'])} ph. — {br['total_sales']:,.0f} sales{ds}"):
         st.markdown(f"**PLZ:** {int(br['plz_count'])} · **Pharmacies:** {int(br['pharmacies'])} · **Visited:** {int(br['visited'])} · **Coverage:** {br['coverage']}%<br>**Top Pharmacies:** {int(br['top_pharmacies'])} · **Visits:** {int(br['visits'])} · **V/Day:** {br['vpd']}<br>**Net Sales YTD 2026:** {br['total_sales']:,.0f} · **Sales/PLZ:** {br['spp']:,.0f} · **Sales/Pharmacy:** {br['spa']:,.0f} · **Share:** {br['ss']}%", unsafe_allow_html=True)
         bp=pharma_current[pharma_current["Block_APO"]==br["Block_APO"]]
         pm=bp.groupby("PLZ").agg(pharmacies=("EAN","count"),visited=("CVM_clean",lambda x:x.isin(visited_cvms).sum()),top=("Top_Priority","sum"),visits=("Planned_Visits","sum"),sales=("YTD2026","sum")).reset_index()
