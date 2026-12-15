@@ -281,6 +281,11 @@ for i, t in enumerate(sorted_territories):
     c = get_color(t); cnt = sum(1 for v in assignments.values() if v==t); r = TERRITORY_TO_REP.get(t,t)
     legend_cols[i].markdown(f'<div style="background:{c};color:white;padding:14px 8px;border-radius:6px;text-align:center;"><strong style="font-size:18px;">{t}</strong><br><span style="font-size:17px;font-weight:600;color:white;">{r}</span><br><span style="font-size:14px;opacity:0.9;color:white;">{cnt} blocks</span></div>', unsafe_allow_html=True)
 
+# Pre-compute per-block pharmacy counts for map tooltip
+_visited_cvm_set = {"Build", "Defend", "Gain", "Maintain"}
+_block_ph_total = pharmacy_detail.groupby("Block_APO")["EAN"].count().to_dict()
+_block_ph_visited = pharmacy_detail[pharmacy_detail["CVM_clean"].isin(_visited_cvm_set)].groupby("Block_APO")["EAN"].count().to_dict()
+
 # MAP + KPIs
 col_map, col_kpi = st.columns([3,1])
 with col_map:
@@ -290,10 +295,12 @@ with col_map:
         bid = f["properties"]["Block_APO"]
         f["properties"]["Territory"] = assignments.get(bid,"Unknown")
         f["properties"]["Big_Block"] = str(BLOCK_TO_BIG.get(bid, "—"))
+        f["properties"]["Pharmacies"] = str(_block_ph_visited.get(bid, 0))
+        f["properties"]["Total_Ph"] = str(_block_ph_total.get(bid, 0))
     def sf(feature):
         t = feature["properties"].get("Territory","Unknown"); bid = feature["properties"]["Block_APO"]; sel = bid in selected_blocks
         return {"fillColor":get_color(t),"color":"#ff0000" if sel else "#333333","weight":3 if sel else 0.8,"fillOpacity":0.7 if not sel else 0.9}
-    folium.GeoJson(gc,style_function=sf,tooltip=folium.GeoJsonTooltip(fields=["Block_APO","Territory","Big_Block"],aliases=["Block:","Territory:","Big Block:"],style="font-size:14px;font-weight:bold;")).add_to(m)
+    folium.GeoJson(gc,style_function=sf,tooltip=folium.GeoJsonTooltip(fields=["Block_APO","Territory","Big_Block","Pharmacies","Total_Ph"],aliases=["Block:","Territory:","Big Block:","Ph. to visit:","Total Ph.:"],style="font-size:14px;font-weight:bold;")).add_to(m)
 
     # Big block boundaries (pink borders)
     from shapely.geometry import shape as shp_shape, mapping as shp_mapping
@@ -308,8 +315,10 @@ with col_map:
                     pass
         if bb_geoms:
             merged = unary_union(bb_geoms)
-            bb_geo = {"type":"Feature","geometry":shp_mapping(merged),"properties":{"Big_Block":bb_id}}
-            folium.GeoJson(bb_geo, style_function=lambda x: {"fillOpacity":0,"color":"#d63384","weight":2.5,"dashArray":"6 3"}, tooltip=f"Big Block {bb_id}").add_to(m)
+            bb_visit = sum(_block_ph_visited.get(b, 0) for b in bb_members)
+            bb_total = sum(_block_ph_total.get(b, 0) for b in bb_members)
+            bb_geo = {"type":"Feature","geometry":shp_mapping(merged),"properties":{"Big_Block":str(bb_id),"Pharmacies":str(bb_visit),"Total_Ph":str(bb_total)}}
+            folium.GeoJson(bb_geo, style_function=lambda x: {"fillOpacity":0,"color":"#d63384","weight":2.5,"dashArray":"6 3"}, tooltip=folium.GeoJsonTooltip(fields=["Big_Block","Pharmacies","Total_Ph"],aliases=["Big Block:","Ph. to visit:","Total Ph.:"],style="font-size:14px;font-weight:bold;")).add_to(m)
     from shapely.geometry import shape
     for f in gc["features"]:
         cen = shape(f["geometry"]).centroid; bid = f["properties"]["Block_APO"]; t = assignments.get(bid,"Unknown"); lc = get_color(t)
