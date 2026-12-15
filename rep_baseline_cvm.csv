@@ -3,29 +3,33 @@ Alessia,Build,38,IT-CH
 Alessia,Defend,4,IT-CH
 Alessia,Gain,109,IT-CH
 Alessia,Maintain,23,IT-CH
-Alessia,Observe,43,IT-CH
-Eléonore,Build,103,VD-VS-FR
-Eléonore,Defend,19,VD-VS-FR
-Eléonore,Gain,48,VD-VS-FR
-Eléonore,Maintain,156,VD-VS-FR
-Eléonore,Observe,70,VD-VS-FR
-Florence,Build,130,GE-JU-NE
+Alessia,Observe,42,IT-CH
+Eléonore,Build,121,VD-VS-FR
+Eléonore,Defend,22,VD-VS-FR
+Eléonore,Gain,51,VD-VS-FR
+Eléonore,Maintain,167,VD-VS-FR
+Eléonore,Observe,91,VD-VS-FR
+Florence,Build,125,GE-JU-NE
 Florence,Defend,17,GE-JU-NE
-Florence,Gain,52,GE-JU-NE
-Florence,Maintain,160,GE-JU-NE
-Florence,Observe,94,GE-JU-NE
+Florence,Gain,53,GE-JU-NE
+Florence,Maintain,155,GE-JU-NE
+Florence,Observe,84,GE-JU-NE
+Florence,Other,2,GE-JU-NE
 Luis,Build,70,ZG CITY-AG
 Luis,Defend,103,ZG CITY-AG
 Luis,Gain,42,ZG CITY-AG
 Luis,Maintain,110,ZG CITY-AG
 Luis,Observe,79,ZG CITY-AG
-Michaela,Build,122,BS-BL-BE
-Michaela,Defend,43,BS-BL-BE
-Michaela,Gain,47,BS-BL-BE
-Michaela,Maintain,133,BS-BL-BE
-Michaela,Observe,106,BS-BL-BE
+Luis,Other,4,ZG CITY-AG
+Michaela,Build,109,BS-BL-BE
+Michaela,Defend,40,BS-BL-BE
+Michaela,Gain,44,BS-BL-BE
+Michaela,Maintain,125,BS-BL-BE
+Michaela,Observe,95,BS-BL-BE
+Michaela,Other,5,BS-BL-BE
 Sarina,Build,66,ZH-EAST-CH
 Sarina,Defend,30,ZH-EAST-CH
 Sarina,Gain,90,ZH-EAST-CH
 Sarina,Maintain,70,ZH-EAST-CH
 Sarina,Observe,74,ZH-EAST-CH
+Sarina,Other,1,ZH-EAST-CH
