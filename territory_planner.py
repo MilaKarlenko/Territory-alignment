@@ -540,7 +540,7 @@ visited_cvms = ["Build","Defend","Gain","Maintain"]
 # TOTAL PER CVM
 st.divider()
 st.markdown('<h3 style="color:#042B0B;font-weight:800;">Total per CVM</h3>', unsafe_allow_html=True)
-cfr = st.multiselect("Filter by Sales Rep:",options=["All"]+sorted(pharmacy_detail["Sales_Rep"].unique().tolist()),default=["All"],key="cvm_rep_filter")
+cfr = st.multiselect("Filter by Sales Rep:",options=["All"]+sorted(pharmacy_detail["Sales_Rep"].dropna().unique().tolist()),default=["All"],key="cvm_rep_filter")
 pf = pharma_current if "All" in cfr or not cfr else pharma_current[pharma_current["Sales_Rep"].isin(cfr)]
 CVM_COLS = CVM_CATEGORIES+["Observe","Total"]
 tpa=len(pf); tva=int(pf["Planned_Visits"].sum()); tsa=pf["YTD2026"].sum()
